@@ -139,3 +139,7 @@ If the project does not exist yet, Wrangler will ask to create it.
 #TuringSeal
 #DEMHiddenCypher
 ```
+
+## Security maintenance / 署名の意味 (2026-12-12)
+
+A valid signature and payload hash prove consistency with the public key embedded in the pattern, not an independently authenticated issuer or legal certificate. Anyone can generate a separate key and choose an issuer name. Verify the issuer public key using a trusted external channel if identity matters. Invalid certificates no longer expose payload download links. Recovered non-raster files are offered as downloads rather than previews; do not execute untrusted files. Existing issuer identity and certificate formats remain unchanged. The private issuer JWK is still stored in localStorage for compatibility; it is not hardware-backed or encrypted at rest. Do not use this prototype for important legal or identity attestations. Migration to protected key storage requires a separate, non-destructive review.
