@@ -134,7 +134,7 @@
     try { return JSON.parse(localStorage.getItem('dhc_issuer_v1') || 'null'); } catch { return null; }
   }
   async function importPrivateKey(jwk) {
-    return crypto.subtle.importKey('jwk', jwk, { name:'ECDSA', namedCurve:'P-256' }, true, ['sign']);
+    return crypto.subtle.importKey('jwk', jwk, { name:'ECDSA', namedCurve:'P-256' }, false, ['sign']);
   }
   async function importPublicKey(jwk) {
     return crypto.subtle.importKey('jwk', jwk, { name:'ECDSA', namedCurve:'P-256' }, true, ['verify']);
@@ -572,21 +572,35 @@
 
   async function readImageFileToCanvas(file) { const bitmap=await createImageBitmap(file); const canvas=document.createElement('canvas'); canvas.width=bitmap.width; canvas.height=bitmap.height; const ctx=canvas.getContext('2d',{willReadFrequently:true}); ctx.drawImage(bitmap,0,0); bitmap.close && bitmap.close(); return canvas; }
   async function readPages() {
+    clearRecoveredContent();
     try { const pass=currentReadPass(); const files=Array.from($('readFiles').files || []); if(!files.length) throw new Error(t('choosePng')); files.sort((a,b)=>a.name.localeCompare(b.name)); setStatus(ui.readStatus,t('reading')); const chunks=[]; let size=null;
       for(let i=0;i<files.length;i++){ setStatus(ui.readStatus,t('readProgress',{i:i+1,total:files.length})); const canvas=await readImageFileToCanvas(files[i]); if(size===null) size=canvas.width; if(canvas.width!==size||canvas.height!==size) throw new Error('All pages must have the same square size.'); chunks.push(decodeChunkFromCanvas(canvas,pass,i)); await new Promise(r=>setTimeout(r,10)); }
       setStatus(ui.readStatus,t('decrypting')); const bundle=concatBytes(chunks); const plain=await decryptFixedCapacity(bundle,pass); const parsed=await parseCertificatePackage(plain); await renderReadResult(parsed); setStatus(ui.readStatus,t('readPassStatus',{bytes:plain.length,pages:files.length}),'ok');
-    } catch(e){ console.error(e); setStatus(ui.readStatus,e.message || String(e),'err'); ui.readResult.classList.add('hidden'); }
+    } catch(e){ console.error(e); setStatus(ui.readStatus,e.message || String(e),'err'); clearRecoveredContent(); }
   }
 
+  const recoveredObjectURLs=new Set();
+  function clearRecoveredContent(){
+    for(const url of recoveredObjectURLs)URL.revokeObjectURL(url);
+    recoveredObjectURLs.clear();
+    ui.readResult.replaceChildren();
+    ui.readResult.classList.add('hidden');
+  }
+  function safeRecoveredURL(text){
+    try{const u=new URL(text);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:null;}catch{return null;}
+  }
+  function safePreviewMime(mime){return ['image/png','image/jpeg','image/webp','image/gif','image/avif','image/bmp'].includes(String(mime).toLowerCase());}
+
   async function renderReadResult(payload) {
-    ui.readResult.innerHTML=''; ui.readResult.classList.remove('hidden');
+    clearRecoveredContent(); ui.readResult.classList.remove('hidden');
     if (payload && payload.kind === 'cert') {
       const h = document.createElement('h3'); h.textContent = 'DEM HIDDEN CYPHER'; ui.readResult.appendChild(h);
       const m = payload.meta || {};
       const box = document.createElement('div'); box.className = 'decoded-text-box cert-box';
       const valid = payload.signatureValid && payload.hashValid;
       box.textContent = [
-        `STATUS: ${valid ? 'VALID' : 'INVALID'}`,
+        `STATUS: ${valid ? 'VALID SIGNATURE / HASH' : 'INVALID'}`,
+        'IDENTITY: NOT INDEPENDENTLY VERIFIED / 発行者の身元は未確認',
         `ISSUER: ${m.issuerName || '-'}`,
         `ISSUER ID: ${m.issuerId || '-'}`,
         `CERTIFICATE ID: ${m.certificateId || '-'}`,
@@ -597,13 +611,14 @@
         `PAYLOAD HASH: ${payload.hashValid ? 'OK' : 'FAILED'}`
       ].join('\n');
       ui.readResult.appendChild(box);
+      if(!valid)return;
       payload = payload.payload;
     }
     if(payload.kind==='mixed') { const h=document.createElement('h3'); h.textContent=t('recoveredImageTextFile'); ui.readResult.appendChild(h); if(payload.text){ const pre=document.createElement('div'); pre.className='decoded-text-box'; pre.textContent=payload.text; ui.readResult.appendChild(pre); } addFileDownload(payload.fileBytes,payload.fileName,payload.fileMime); return; }
-    if(payload.type===TYPE_TEXT || payload.type===TYPE_URL){ const h=document.createElement('h3'); h.textContent=payload.type===TYPE_URL?t('recoveredUrl'):t('recoveredText'); ui.readResult.appendChild(h); const text=dec.decode(payload.payload); const pre=document.createElement('div'); pre.className='decoded-text-box'; pre.textContent=text; ui.readResult.appendChild(pre); const copy=document.createElement('button'); copy.type='button'; copy.className='copy-text-btn'; copy.textContent=t('copyText'); copy.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(text); copy.textContent=t('copied'); }catch{ copy.textContent=t('copyFailed'); } setTimeout(()=>copy.textContent=t('copyText'),1200); }); ui.readResult.appendChild(copy); if(payload.type===TYPE_URL){ const a=document.createElement('a'); a.className='download'; a.href=text; a.target='_blank'; a.rel='noopener'; a.textContent=t('openUrl'); ui.readResult.appendChild(document.createElement('br')); ui.readResult.appendChild(a); } return; }
+    if(payload.type===TYPE_TEXT || payload.type===TYPE_URL){ const h=document.createElement('h3'); h.textContent=payload.type===TYPE_URL?t('recoveredUrl'):t('recoveredText'); ui.readResult.appendChild(h); const text=dec.decode(payload.payload); const pre=document.createElement('div'); pre.className='decoded-text-box'; pre.textContent=text; ui.readResult.appendChild(pre); const copy=document.createElement('button'); copy.type='button'; copy.className='copy-text-btn'; copy.textContent=t('copyText'); copy.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(text); copy.textContent=t('copied'); }catch{ copy.textContent=t('copyFailed'); } setTimeout(()=>copy.textContent=t('copyText'),1200); }); ui.readResult.appendChild(copy); if(payload.type===TYPE_URL&&safeRecoveredURL(text)){ const a=document.createElement('a'); a.className='download'; a.href=safeRecoveredURL(text); a.target='_blank'; a.rel='noopener noreferrer'; a.textContent=t('openUrl'); ui.readResult.appendChild(document.createElement('br')); ui.readResult.appendChild(a); } return; }
     const h=document.createElement('h3'); h.textContent=t('recoveredFile'); ui.readResult.appendChild(h); addFileDownload(payload.payload,payload.name,payload.mime);
   }
-  function addFileDownload(bytes,name,mime){ const p=document.createElement('p'); p.textContent=t('fileInfo',{name,mime,bytes:bytes.length}); ui.readResult.appendChild(p); const blob=new Blob([bytes],{type:mime||'application/octet-stream'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name||'payload.bin'; a.className='download'; a.textContent=t('saveRecoveredFile'); ui.readResult.appendChild(a); if((mime||'').startsWith('image/')){ const wrap=document.createElement('div'); wrap.className='recovered-preview'; const img=document.createElement('img'); img.src=a.href; wrap.appendChild(img); ui.readResult.appendChild(wrap); } }
+  function addFileDownload(bytes,name,mime){ const p=document.createElement('p'); p.textContent=t('fileInfo',{name,mime,bytes:bytes.length}); ui.readResult.appendChild(p); const blob=new Blob([bytes],{type:safePreviewMime(mime)?mime:'application/octet-stream'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); recoveredObjectURLs.add(a.href); a.download=safeName(name); a.className='download'; a.textContent=t('saveRecoveredFile'); ui.readResult.appendChild(a); if(safePreviewMime(mime)){ const wrap=document.createElement('div'); wrap.className='recovered-preview'; const img=document.createElement('img'); img.src=a.href; wrap.appendChild(img); ui.readResult.appendChild(wrap); } }
 
   function zipDosTimeDate(date=new Date()){ let time=((date.getHours()&31)<<11)|((date.getMinutes()&63)<<5)|((Math.floor(date.getSeconds()/2))&31); let d=Math.max(1980,date.getFullYear()); let z=(((d-1980)&127)<<9)|(((date.getMonth()+1)&15)<<5)|(date.getDate()&31); return {time,date:z}; }
   function putZipU16(a,o,n){ a[o]=n&255; a[o+1]=(n>>>8)&255; } function putZipU32(a,o,n){ a[o]=n&255; a[o+1]=(n>>>8)&255; a[o+2]=(n>>>16)&255; a[o+3]=(n>>>24)&255; }
@@ -640,6 +655,7 @@
   ui.certMode?.addEventListener('change', updatePassUi);
   ui.newIssuerKeyBtn?.addEventListener('click', async()=>{ if(confirm(lang==='ja'?'新しい発行者鍵を作ります。古い鍵で作った証明は別発行者になります。よろしいですか？':'Create a new issuer key? Certificates made with the old key will show a different issuer.')) { await generateIssuerKey(true); await updateIssuerKeyStatus(); } });
   ui.exportIssuerBtn?.addEventListener('click', async()=>{ const saved=await ensureIssuerKey(); const blob=new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}); triggerDownload(blob,`dem-hidden-cypher-issuer-key-${saved.issuerId}.json`); });
+  window.addEventListener('pagehide',clearRecoveredContent);
   ui.makeBtn.addEventListener('click',makeCypher); ui.readBtn.addEventListener('click',readPages); ui.downloadAllBtn.addEventListener('click',saveAllPages); ui.selfCheckBtn.addEventListener('click',selfCheck); ui.clearBtn.addEventListener('click',()=>{currentBuild=null;ui.outputPanel.classList.add('hidden');ui.previewWrap.innerHTML='';ui.pageList.innerHTML='';setStatus(ui.makeStatus,'');});
   if (ui.certId && !ui.certId.value) ui.certId.value = randomId('DHC');
   applyLanguage(); setMode('text'); updatePassUi(); updateIssuerKeyStatus();
